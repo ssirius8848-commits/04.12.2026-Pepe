@@ -1,16 +1,16 @@
 {
   "name": "Plush Pepe Repo",
-  "description": "Локальный репозиторий плагина Plush Pepe Collectible NFT",
+  "description": "Personal Plush Pepe Plugin Repository",
   "author": "LocalSafe",
   "plugins": [
     {
       "id": "plush_pepe_visual",
       "name": "Plush Pepe Collectible NFT",
-      "description": "Локальная карточка коллекционного NFT Plush Pepe с реалистичной одиночной анимацией, списанием звёзд и конфетти",
+      "description": "Локальная карточка коллекционного NFT Plush Pepe",
       "author": "LocalSafe",
       "version": "2.1.0",
       "min_version": "12.5.1",
-      "file": "plush_pepe_visual.plugin"
+      "path": "fake_pepe.plugin"
     }
   ]
 }
