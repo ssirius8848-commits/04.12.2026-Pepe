@@ -1,0 +1,553 @@
+__id__ = "plush_pepe_visual"
+__name__ = "Plush Pepe Collectible NFT"
+__description__ = "Локальная карточка коллекционного NFT Plush Pepe с реалистичной одиночной анимацией, списанием звёзд и конфетти"
+__author__ = "LocalSafe"
+__version__ = "2.1.0"
+__min_version__ = "12.5.1"
+
+from base_plugin import BasePlugin, HookResult, HookStrategy
+from ui.settings import Header, Input, Selector, Switch, Text, Divider
+from android.app import AlertDialog
+from android.widget import FrameLayout, LinearLayout, TextView
+from android.graphics import Color, Typeface
+from android.graphics.drawable import GradientDrawable
+from android.view import Gravity, View, HapticFeedbackConstants
+from android.os import Handler, Looper
+from java.io import File
+from org.telegram.ui.Components import RLottieImageView, FireworksOverlay
+from client_utils import get_last_fragment
+
+GRADIENTS = [
+    ("Electric Purple", "#8E54E9", "#4776E6"),
+    ("Emerald Mint", "#11998E", "#38EF7D"),
+    ("Sunset Gold", "#F2994A", "#F2C94C"),
+    ("Crimson Neon", "#EB3349", "#F45C43"),
+    ("Cyber Midnight", "#232526", "#414345")
+]
+
+class CloseClickListener(View.OnClickListener):
+    def __init__(self, dialog):
+        self.dialog = dialog
+    def onClick(self, v):
+        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        self.dialog.dismiss()
+
+class ReplayClickListener(View.OnClickListener):
+    def __init__(self, confetti, lottie_view):
+        self.confetti = confetti
+        self.lottie_view = lottie_view
+    def onClick(self, v):
+        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        if self.confetti:
+            self.confetti.start()
+        if self.lottie_view:
+            try:
+                self.lottie_view.setProgress(0.0)
+                self.lottie_view.playAnimation()
+            except Exception:
+                pass
+
+class OpenDetailsClickListener(View.OnClickListener):
+    def __init__(self, feed_dialog, plugin, custom_num):
+        self.feed_dialog = feed_dialog
+        self.plugin = plugin
+        self.custom_num = custom_num
+    def onClick(self, v):
+        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        self.feed_dialog.dismiss()
+        self.plugin.show_pepe_dialog(self.custom_num)
+
+class AutoDismissRunnable:
+    def __init__(self, dialog):
+        self.dialog = dialog
+    def run(self):
+        try:
+            if self.dialog and self.dialog.isShowing():
+                self.dialog.dismiss()
+        except Exception:
+            pass
+
+class PlushPepeCardPlugin(BasePlugin):
+    def on_plugin_load(self):
+        self.add_on_send_message_hook()
+
+    def create_settings(self):
+        is_ru = self.get_setting("lang", 0) == 0
+        if is_ru:
+            return [
+                Header(text="Язык и режим работы"),
+                Selector(key="lang", text="Язык (Language)", default=0, items=["Русский", "English"]),
+                Selector(
+                    key="launch_mode",
+                    text="Сценарий при команде .pepe",
+                    default=0,
+                    items=[
+                        "Полный: списание звёзд + карточка в чате",
+                        "Сразу окно коллекционного NFT"
+                    ]
+                ),
+                Divider(),
+                Header(text="Уведомление и звёзды"),
+                Switch(key="show_top_toast", text="Верхняя плашка «Подарок отправлен!»", default=True),
+                Selector(
+                    key="banner_mode",
+                    text="Сервисная строка в чате",
+                    default=0,
+                    items=[
+                        "Вы отправили подарок стоимостью ... звёзд",
+                        "[Отправитель] отправил(а) Вам подарок..."
+                    ]
+                ),
+                Input(key="stars_amount", text="Стоимость в звёздах", default="50 000", subtext="Например: 15, 50 000, 636 367"),
+                Input(key="card_note", text="Подпись в мини-карточке", default="Коллекционный Plush Pepe"),
+                Divider(),
+                Header(text="Характеристики NFT"),
+                Selector(key="gradient_idx", text="Фон (Backdrop)", default=0, items=[g[0] for g in GRADIENTS]),
+                Input(key="sender", text="От кого (From)", default="@tlgramdurov", subtext="Оставьте пустым, чтобы скрыть"),
+                Input(key="owner", text="Владелец (Owner)", default="Вы"),
+                Input(key="gift_num", text="Номер NFT (#)", default="324"),
+                Input(key="model", text="Модель (Model)", default="Cozy Galaxy"),
+                Input(key="symbol", text="Символ (Symbol)", default="Dolphin"),
+                Input(key="sticker_path", text="Путь к стикеру .tgs", default="/sdcard/Download/pepe.tgs"),
+                Divider(),
+                Header(text="Анимация и эффекты"),
+                Switch(key="loop_animation", text="Зациклить анимацию Пепе", default=False),
+                Switch(key="confetti_enabled", text="Салют из конфетти", default=True),
+                Text(text="Запустить полный сценарий сейчас", accent=True, on_click=lambda view: self.trigger_full_flow())
+            ]
+        return [
+            Header(text="Language & Scenario"),
+            Selector(key="lang", text="Language (Язык)", default=0, items=["Русский", "English"]),
+            Selector(
+                key="launch_mode",
+                text="Action on .pepe command",
+                default=0,
+                items=[
+                    "Full: Stars toast + chat card",
+                    "Open Collectible NFT card directly"
+                ]
+            ),
+            Divider(),
+            Header(text="Notifications & Stars"),
+            Switch(key="show_top_toast", text="Top banner «Gift sent!»", default=True),
+            Selector(
+                key="banner_mode",
+                text="Chat service line",
+                default=0,
+                items=[
+                    "You sent a gift worth ... Stars",
+                    "[Sender] sent you a gift worth ... Stars"
+                ]
+            ),
+            Input(key="stars_amount", text="Stars Amount", default="50,000", subtext="Example: 15, 50,000, 636,367"),
+            Input(key="card_note", text="Mini-card Subtitle", default="Collectible Plush Pepe"),
+            Divider(),
+            Header(text="NFT Attributes"),
+            Selector(key="gradient_idx", text="Backdrop", default=0, items=[g[0] for g in GRADIENTS]),
+            Input(key="sender", text="From (Sender)", default="@tlgramdurov", subtext="Leave empty to hide"),
+            Input(key="owner", text="Owner", default="You"),
+            Input(key="gift_num", text="Collectible Number (#)", default="324"),
+            Input(key="model", text="Model", default="Cozy Galaxy"),
+            Input(key="symbol", text="Symbol", default="Dolphin"),
+            Input(key="sticker_path", text="Path to .tgs file", default="/sdcard/Download/pepe.tgs"),
+            Divider(),
+            Header(text="Animation & Effects"),
+            Switch(key="loop_animation", text="Loop Pepe animation", default=False),
+            Switch(key="confetti_enabled", text="Confetti fireworks", default=True),
+            Text(text="Test Full Flow Now", accent=True, on_click=lambda view: self.trigger_full_flow())
+        ]
+
+    def show_top_notification(self, activity, is_ru, stars_amount):
+        if not self.get_setting("show_top_toast", True):
+            return
+
+        toast_box = LinearLayout(activity)
+        toast_box.setOrientation(LinearLayout.HORIZONTAL)
+        toast_box.setGravity(Gravity.CENTER_VERTICAL)
+        toast_box.setPadding(36, 24, 36, 24)
+
+        t_bg = GradientDrawable()
+        t_bg.setColor(Color.parseColor("#EB1E1E24"))
+        t_bg.setCornerRadius(32.0)
+        toast_box.setBackground(t_bg)
+
+        star_icon = TextView(activity)
+        star_icon.setText("⭐")
+        star_icon.setTextSize(22)
+        star_icon.setPadding(0, 0, 24, 0)
+        toast_box.addView(star_icon)
+
+        text_col = LinearLayout(activity)
+        text_col.setOrientation(LinearLayout.VERTICAL)
+
+        t_title = TextView(activity)
+        t_title.setText("Подарок отправлен!" if is_ru else "Gift sent!")
+        t_title.setTextColor(Color.WHITE)
+        t_title.setTextSize(14)
+        t_title.setTypeface(None, Typeface.BOLD)
+        text_col.addView(t_title)
+
+        t_sub = TextView(activity)
+        if is_ru:
+            t_sub.setText(f"С Вашего баланса списано {stars_amount} звёзд.")
+        else:
+            t_sub.setText(f"{stars_amount} Stars were deducted from your balance.")
+        t_sub.setTextColor(Color.parseColor("#D9FFFFFF"))
+        t_sub.setTextSize(13)
+        text_col.addView(t_sub)
+
+        toast_box.addView(text_col)
+
+        toast_dialog = AlertDialog.Builder(activity).setView(toast_box).create()
+        win = toast_dialog.getWindow()
+        if win:
+            win.setBackgroundDrawableResource(android.R.color.transparent)
+            win.setDimAmount(0.0)
+            win.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL)
+            params = win.getAttributes()
+            params.y = 48
+            win.setAttributes(params)
+
+        toast_dialog.show()
+        Handler(Looper.getMainLooper()).postDelayed(AutoDismissRunnable(toast_dialog), 3000)
+
+    def trigger_full_flow(self, custom_num=None):
+        mode = self.get_setting("launch_mode", 0)
+        if mode == 1:
+            self.show_pepe_dialog(custom_num)
+        else:
+            self.show_feed_card(custom_num)
+
+    def show_feed_card(self, custom_num=None):
+        fragment = get_last_fragment()
+        if not fragment or not fragment.getParentActivity():
+            return
+        activity = fragment.getParentActivity()
+
+        is_ru = self.get_setting("lang", 0) == 0
+        banner_mode = self.get_setting("banner_mode", 0)
+        stars_amount = str(self.get_setting("stars_amount", "50 000" if is_ru else "50,000")).strip()
+        card_note = str(self.get_setting("card_note", "Коллекционный Plush Pepe" if is_ru else "Collectible Plush Pepe")).strip()
+grad_idx = self.get_setting("gradient_idx", 0)
+if grad_idx >= len(GRADIENTS):
+grad_idx = 0
+_, color_top, color_bottom = GRADIENTS[grad_idx]
+gift_num = custom_num if custom_num else str(self.get_setting("gift_num", "324"))
+sender = str(self.get_setting("sender", "@tlgramdurov")).strip()
+sticker_path = str(self.get_setting("sticker_path", "/sdcard/Download/pepe.tgs"))
+use_confetti = self.get_setting("confetti_enabled", True)
+loop_anim = self.get_setting("loop_animation", False)
+def create_feed_ui():
+self.show_top_notification(activity, is_ru, stars_amount)
+wrapper = FrameLayout(activity)
+outer = LinearLayout(activity)
+outer.setOrientation(LinearLayout.VERTICAL)
+outer.setGravity(Gravity.CENTER_HORIZONTAL)
+outer.setPadding(24, 24, 24, 24)
+service_pill = TextView(activity)
+sender_display = sender if sender else ("Пользователь" if is_ru else "Someone")
+if is_ru:
+if banner_mode == 0:
+pill_text = f"Вы отправили подарок стоимостью {stars_amount} звёзд"
+else:
+pill_text = f"{sender_display} отправил(а) Вам подарок стоимостью {stars_amount} звёзд"
+else:
+if banner_mode == 0:
+pill_text = f"You sent a gift worth {stars_amount} Stars"
+else:
+pill_text = f"{sender_display} sent you a gift worth {stars_amount} Stars"
+service_pill.setText(pill_text)
+service_pill.setTextColor(Color.WHITE)
+service_pill.setTextSize(13)
+service_pill.setTypeface(None, Typeface.BOLD)
+service_pill.setGravity(Gravity.CENTER)
+service_pill.setPadding(32, 12, 32, 12)
+pill_bg = GradientDrawable()
+pill_bg.setColor(Color.parseColor("#991A1A22"))
+pill_bg.setCornerRadius(36.0)
+service_pill.setBackground(pill_bg)
+pill_params = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.WRAP_CONTENT,
+LinearLayout.LayoutParams.WRAP_CONTENT
+)
+pill_params.setMargins(0, 0, 0, 20)
+outer.addView(service_pill, pill_params)
+mini_card = LinearLayout(activity)
+mini_card.setOrientation(LinearLayout.VERTICAL)
+mini_card.setGravity(Gravity.CENTER_HORIZONTAL)
+mini_card.setPadding(44, 36, 44, 36)
+mc_bg = GradientDrawable(
+GradientDrawable.Orientation.TOP_BOTTOM,
+[Color.parseColor(color_top), Color.parseColor(color_bottom)]
+)
+mc_bg.setCornerRadius(44.0)
+mini_card.setBackground(mc_bg)
+lottie_view = None
+sticker_file = File(sticker_path)
+if sticker_file.exists():
+lottie_view = RLottieImageView(activity)
+lottie_view.setAutoRepeat(loop_anim)
+lottie_view.setAnimation(sticker_file, 140, 140)
+lottie_view.playAnimation()
+s_params = LinearLayout.LayoutParams(340, 340)
+s_params.setMargins(0, 4, 0, 14)
+mini_card.addView(lottie_view, s_params)
+else:
+fallback = TextView(activity)
+fallback.setText("🐸 Plush Pepe")
+fallback.setTextColor(Color.WHITE)
+fallback.setTextSize(20)
+fallback.setTypeface(None, Typeface.BOLD)
+fallback.setPadding(0, 40, 0, 40)
+mini_card.addView(fallback)
+from_title = TextView(activity)
+if is_ru:
+from_title.setText(f"Подарок от {sender_display}" if sender else f"Plush Pepe #{gift_num}")
+else:
+from_title.setText(f"Gift from {sender_display}" if sender else f"Plush Pepe #{gift_num}")
+from_title.setTextColor(Color.WHITE)
+from_title.setTextSize(16)
+from_title.setTypeface(None, Typeface.BOLD)
+from_title.setGravity(Gravity.CENTER)
+mini_card.addView(from_title)
+if card_note:
+note_tv = TextView(activity)
+note_tv.setText(f"{card_note} #{gift_num}")
+note_tv.setTextColor(Color.parseColor("#E6FFFFFF"))
+note_tv.setTextSize(13)
+note_tv.setGravity(Gravity.CENTER)
+note_tv.setPadding(0, 6, 0, 24)
+mini_card.addView(note_tv)
+view_btn = TextView(activity)
+view_btn.setText("Посмотреть" if is_ru else "View")
+view_btn.setTextColor(Color.WHITE)
+view_btn.setTextSize(15)
+view_btn.setTypeface(None, Typeface.BOLD)
+view_btn.setGravity(Gravity.CENTER)
+view_btn.setPadding(56, 18, 56, 18)
+vbtn_bg = GradientDrawable()
+vbtn_bg.setColor(Color.parseColor("#38FFFFFF"))
+vbtn_bg.setCornerRadius(40.0)
+view_btn.setBackground(vbtn_bg)
+mini_card.addView(view_btn, LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.WRAP_CONTENT,
+LinearLayout.LayoutParams.WRAP_CONTENT
+))
+outer.addView(mini_card, LinearLayout.LayoutParams(640, LinearLayout.LayoutParams.WRAP_CONTENT))
+wrapper.addView(outer, FrameLayout.LayoutParams(
+FrameLayout.LayoutParams.MATCH_PARENT,
+FrameLayout.LayoutParams.WRAP_CONTENT
+))
+confetti = FireworksOverlay(activity)
+confetti.setClickable(False)
+confetti.setFocusable(False)
+wrapper.addView(confetti, FrameLayout.LayoutParams(
+FrameLayout.LayoutParams.MATCH_PARENT,
+FrameLayout.LayoutParams.MATCH_PARENT
+))
+feed_dialog = AlertDialog.Builder(activity).setView(wrapper).create()
+if feed_dialog.getWindow():
+feed_dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent)
+feed_dialog.getWindow().setDimAmount(0.25)
+view_btn.setOnClickListener(OpenDetailsClickListener(feed_dialog, self, custom_num))
+mini_card.setOnClickListener(ReplayClickListener(confetti if use_confetti else None, lottie_view))
+feed_dialog.show()
+outer.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+if use_confetti:
+confetti.start()
+activity.runOnUiThread(create_feed_ui)
+def show_pepe_dialog(self, custom_num=None):
+fragment = get_last_fragment()
+if not fragment or not fragment.getParentActivity():
+return
+activity = fragment.getParentActivity()
+is_ru = self.get_setting("lang", 0) == 0
+grad_idx = self.get_setting("gradient_idx", 0)
+if grad_idx >= len(GRADIENTS):
+grad_idx = 0
+backdrop_name, color_top, color_bottom = GRADIENTS[grad_idx]
+gift_num = custom_num if custom_num else str(self.get_setting("gift_num", "324"))
+sender = str(self.get_setting("sender", "@tlgramdurov")).strip()
+owner = str(self.get_setting("owner", "Вы" if is_ru else "You"))
+model = str(self.get_setting("model", "Cozy Galaxy"))
+symbol = str(self.get_setting("symbol", "Dolphin"))
+sticker_path = str(self.get_setting("sticker_path", "/sdcard/Download/pepe.tgs"))
+use_confetti = self.get_setting("confetti_enabled", True)
+loop_anim = self.get_setting("loop_animation", False)
+def create_ui():
+root_container = FrameLayout(activity)
+card_layout = LinearLayout(activity)
+card_layout.setOrientation(LinearLayout.VERTICAL)
+card_layout.setGravity(Gravity.CENTER_HORIZONTAL)
+card_layout.setPadding(44, 60, 44, 40)
+bg = GradientDrawable(
+GradientDrawable.Orientation.TOP_BOTTOM,
+[Color.parseColor(color_top), Color.parseColor(color_bottom)]
+)
+bg.setCornerRadius(44.0)
+card_layout.setBackground(bg)
+lottie_view = None
+sticker_file = File(sticker_path)
+if sticker_file.exists():
+lottie_view = RLottieImageView(activity)
+lottie_view.setAutoRepeat(loop_anim)
+lottie_view.setAnimation(sticker_file, 160, 160)
+lottie_view.playAnimation()
+s_params = LinearLayout.LayoutParams(420, 420)
+s_params.setMargins(0, 6, 0, 14)
+card_layout.addView(lottie_view, s_params)
+else:
+fallback = TextView(activity)
+fallback.setText("🐸 (Положите pepe.tgs в Download)" if is_ru else "🐸 (Put pepe.tgs in Download)")
+fallback.setTextColor(Color.WHITE)
+fallback.setGravity(Gravity.CENTER)
+card_layout.addView(fallback)
+if sender:
+sender_badge = TextView(activity)
+badge_text = f"🎁 Подарок от {sender}" if is_ru else f"🎁 Gift from {sender}"
+sender_badge.setText(badge_text)
+sender_badge.setTextColor(Color.WHITE)
+sender_badge.setTextSize(13)
+sender_badge.setTypeface(None, Typeface.BOLD)
+sender_badge.setPadding(28, 10, 28, 10)
+badge_bg = GradientDrawable()
+badge_bg.setColor(Color.parseColor("#33000000"))
+badge_bg.setCornerRadius(32.0)
+sender_badge.setBackground(badge_bg)
+b_params = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.WRAP_CONTENT,
+LinearLayout.LayoutParams.WRAP_CONTENT
+)
+b_params.setMargins(0, 0, 0, 12)
+card_layout.addView(sender_badge, b_params)
+title = TextView(activity)
+sub_title = f"Коллекционный #{gift_num}" if is_ru else f"Collectible #{gift_num}"
+title.setText(f"Plush Pepe\n{sub_title}")
+title.setTextColor(Color.WHITE)
+title.setTextSize(22)
+title.setTypeface(None, Typeface.BOLD)
+title.setGravity(Gravity.CENTER)
+title.setPadding(0, 2, 0, 24)
+card_layout.addView(title)
+info_box = LinearLayout(activity)
+info_box.setOrientation(LinearLayout.VERTICAL)
+info_box.setPadding(32, 20, 32, 20)
+card_bg = GradientDrawable()
+card_bg.setColor(Color.parseColor("#24FFFFFF"))
+card_bg.setCornerRadius(28.0)
+info_box.setBackground(card_bg)
+rows = [
+("От кого" if is_ru else "From", sender if sender else ("Не указан" if is_ru else "Unknown"), ""),
+("Владелец" if is_ru else "Owner", owner, ""),
+("Модель" if is_ru else "Model", model, "2%"),
+("Фон" if is_ru else "Backdrop", backdrop_name, "6%"),
+("Символ" if is_ru else "Symbol", symbol, "1.5%"),
+("Наличие" if is_ru else "Availability", f"{gift_num}/3000 выпущено" if is_ru else f"{gift_num}/3000 issued", "")
+]
+for idx, (label, val, rarity) in enumerate(rows):
+row_line = LinearLayout(activity)
+row_line.setOrientation(LinearLayout.HORIZONTAL)
+row_line.setGravity(Gravity.CENTER_VERTICAL)
+row_line.setPadding(0, 12, 0, 12)
+lbl_tv = TextView(activity)
+lbl_tv.setText(label)
+lbl_tv.setTextColor(Color.parseColor("#CCFFFFFF"))
+lbl_tv.setTextSize(14)
+lbl_params = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0)
+row_line.addView(lbl_tv, lbl_params)
+val_tv = TextView(activity)
+val_tv.setText(val)
+val_tv.setTextColor(Color.WHITE)
+val_tv.setTextSize(14)
+val_tv.setTypeface(None, Typeface.BOLD)
+row_line.addView(val_tv)
+if rarity:
+badge_tv = TextView(activity)
+badge_tv.setText(rarity)
+badge_tv.setTextColor(Color.WHITE)
+badge_tv.setTextSize(11)
+badge_tv.setTypeface(None, Typeface.BOLD)
+badge_tv.setPadding(14, 4, 14, 4)
+r_bg = GradientDrawable()
+r_bg.setColor(Color.parseColor("#33FFFFFF"))
+r_bg.setCornerRadius(16.0)
+badge_tv.setBackground(r_bg)
+r_params = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.WRAP_CONTENT,
+LinearLayout.LayoutParams.WRAP_CONTENT
+)
+r_params.setMargins(12, 0, 0, 0)
+row_line.addView(badge_tv, r_params)
+info_box.addView(row_line)
+if idx < len(rows) - 1:
+sep = View(activity)
+sep.setBackgroundColor(Color.parseColor("#1FFFFFFF"))
+info_box.addView(sep, LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.MATCH_PARENT, 1
+))
+box_params = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.MATCH_PARENT,
+LinearLayout.LayoutParams.WRAP_CONTENT
+)
+card_layout.addView(info_box, box_params)
+footer_pill = TextView(activity)
+footer_pill.setText("Подарок теперь является коллекционным" if is_ru else "The gift is now collectible")
+footer_pill.setTextColor(Color.parseColor("#E6FFFFFF"))
+footer_pill.setTextSize(12)
+footer_pill.setGravity(Gravity.CENTER)
+footer_pill.setPadding(32, 12, 32, 12)
+f_bg = GradientDrawable()
+f_bg.setColor(Color.parseColor("#33000000"))
+f_bg.setCornerRadius(32.0)
+footer_pill.setBackground(f_bg)
+f_params = LinearLayout.LayoutParams(
+LinearLayout.LayoutParams.WRAP_CONTENT,
+LinearLayout.LayoutParams.WRAP_CONTENT
+)
+f_params.setMargins(0, 22, 0, 0)
+card_layout.addView(footer_pill, f_params)
+root_container.addView(card_layout, FrameLayout.LayoutParams(
+FrameLayout.LayoutParams.MATCH_PARENT,
+FrameLayout.LayoutParams.WRAP_CONTENT
+))
+confetti = FireworksOverlay(activity)
+confetti.setClickable(False)
+confetti.setFocusable(False)
+root_container.addView(confetti, FrameLayout.LayoutParams(
+FrameLayout.LayoutParams.MATCH_PARENT,
+FrameLayout.LayoutParams.MATCH_PARENT
+))
+dialog = AlertDialog.Builder(activity).setView(root_container).create()
+if dialog.getWindow():
+dialog.getWindow().setBackgroundDrawableResource(android.R.color.transparent)
+close_btn = TextView(activity)
+close_btn.setText("✕")
+close_btn.setTextColor(Color.WHITE)
+close_btn.setTextSize(16)
+close_btn.setTypeface(None, Typeface.BOLD)
+close_btn.setGravity(Gravity.CENTER)
+btn_bg = GradientDrawable()
+btn_bg.setShape(GradientDrawable.OVAL)
+btn_bg.setColor(Color.parseColor("#33000000"))
+close_btn.setBackground(btn_bg)
+btn_params = FrameLayout.LayoutParams(84, 84)
+btn_params.gravity = Gravity.TOP | Gravity.END
+btn_params.setMargins(0, 28, 28, 0)
+close_btn.setOnClickListener(CloseClickListener(dialog))
+root_container.addView(close_btn, btn_params)
+card_layout.setOnClickListener(ReplayClickListener(confetti if use_confetti else None, lottie_view))
+dialog.show()
+card_layout.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+if use_confetti:
+confetti.start()
+activity.runOnUiThread(create_ui)
+def on_send_message_hook(self, account, params):
+if not hasattr(params, "message") or not isinstance(params.message, str):
+return HookResult()
+msg = params.message.strip()
+if msg.startswith(".pepe"):
+parts = msg.split()
+num = parts[1] if len(parts) > 1 else None
+self.trigger_full_flow(custom_num=num)
+return HookResult(strategy=HookStrategy.CANCEL)
+return HookResult()
